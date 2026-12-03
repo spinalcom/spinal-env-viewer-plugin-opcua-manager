@@ -102,11 +102,12 @@ export default {
       treeFields: [],
       entryPointTreeFields: [],
       checkedNodes: [],
+      creationRootKeys: [],
       ask: false,
       isLoading: false,
       serverInfo: {
         name: "WBOX",
-        gateways: [{ id: 0, address: "", port: "", endpoint: "", entryPoint: "", useLastResult: false }]
+        gateways: [{ id: 0, address: "", port: "", endpoint: "", entryPoint: "", useLastResult: false, depth: -1 }]
       },
       discoverProgress: {
         total: 0,
@@ -146,8 +147,9 @@ export default {
       return realNode.getElement();
     },
 
-    goToCreationStep({ checkedNodes, stepName }) {
+    goToCreationStep({ checkedNodes, creationRootKeys = [], stepName }) {
       this.checkedNodes = checkedNodes;
+      this.creationRootKeys = creationRootKeys;
       this.nextStep(stepName);
     },
 
@@ -181,7 +183,7 @@ export default {
     },
 
     resetServerInfo() {
-      this.serverInfo.gateways = [{ id: 0, address: "", port: "", endpoint: "", entryPoint: "", useLastResult: false }];
+      this.serverInfo.gateways = [{ id: 0, address: "", port: "", endpoint: "", entryPoint: "", useLastResult: false, depth: -1 }];
     },
 
     //step end
@@ -190,7 +192,7 @@ export default {
 
     addGateway() {
       const id = this.serverInfo.gateways[0].id + 1;
-      this.serverInfo.gateways = [{ id, address: "", port: "", endpoint: "", entryPoint: "", useLastResult: false }, ...this.serverInfo.gateways];
+      this.serverInfo.gateways = [{ id, address: "", port: "", endpoint: "", entryPoint: "", useLastResult: false, depth: -1 }, ...this.serverInfo.gateways];
     },
 
     removeGateway(item) {
@@ -211,7 +213,15 @@ export default {
           const file = event.target.files[0];
           const ips = await this.convertFileDataToJson(file);
           this.serverInfo.gateways = ips.map((el, index) => {
-            return { ...el, id: index, entryPoint: el.entryPoint || "", useLastResult: el.useLastResult };
+            return {
+              id: index,
+              address: el.address,
+              port: el.port,
+              endpoint: el.endpoint,
+              entryPoint: el.entryPoint,
+              useLastResult: el.useLastResult,
+              depth: -1
+            };
           });
 
           this.isLoading = false;
@@ -264,13 +274,13 @@ export default {
             const useLastResult = getField("useLastResult");
 
             ips.push({
-              ...item,
               id: index,
               address: address == null ? "" : address,
               port: port == null ? "" : port,
               endpoint: endpoint == null ? "" : endpoint,
               entryPoint: entryPoint == null ? "" : entryPoint,
-              useLastResult: useLastResult == null ? false : useLastResult == "true" || useLastResult == "1"
+              useLastResult: useLastResult == null ? false : useLastResult == "true" || useLastResult == "1",
+              depth: -1
             });
             index++;
           }
@@ -306,7 +316,9 @@ export default {
 
     async goToDiscovered() {
       const tree = await this.spinalDiscover.getTreeDiscovered();
-      this.treeFields = [tree];
+      this.checkedNodes = [];
+      this.creationRootKeys = [];
+      this.treeFields = [this.addSelectionKeys(tree)];
       this.state = OPCUA_ORGAN_STATES.discovered;
     },
 
@@ -395,11 +407,23 @@ export default {
       // });
     },
 
-    getTreeSelected() {
+    async getTreeSelected() {
       const treeCopy = JSON.parse(JSON.stringify(this.treeFields[0]));
       const obj = this.convertTreeSelectedToObj();
+      let filteredTree;
 
-      return this.filterTree(treeCopy, obj);
+      if (this.creationRootKeys.length > 0) {
+        const children = await this.getSelectedRootTrees(
+          treeCopy,
+          obj,
+          new Set(this.creationRootKeys)
+        );
+        filteredTree = Object.assign({}, treeCopy, { children });
+      } else {
+        filteredTree = await this.filterTree(treeCopy, obj);
+      }
+
+      return this.removeSelectionKeys(filteredTree);
 
 
       // const promises = treeCopy.children.map(el => this.filterTree(el, obj));
@@ -412,15 +436,16 @@ export default {
 
     convertTreeSelectedToObj() {
       return this.checkedNodes.reduce((o, id) => {
-        o[id] = id;
+        o[id] = true;
         return o;
-      }, {})
+      }, Object.create(null))
     },
 
     async filterTree(tree, nodeSelected) {
-      if (nodeSelected[tree.nodeId]) return tree;
+      if (!tree) return null;
+      if (nodeSelected[tree.selectionKey]) return tree;
 
-      const promises = tree.children.map((child) => this.filterTree(child, nodeSelected));
+      const promises = (tree.children || []).map((child) => this.filterTree(child, nodeSelected));
 
       const childrenFiltered = await Promise.all(promises).then((result) => result.filter(Boolean));
 
@@ -431,6 +456,66 @@ export default {
       } else {
         return null;
       }
+    },
+
+    async getSelectedRootTrees(tree, nodeSelected, creationRoots, inheritedServer = null) {
+      if (!tree) return [];
+
+      const server = tree.server || inheritedServer;
+      if (creationRoots.has(tree.selectionKey)) {
+        const selectedTree = await this.filterTree(tree, nodeSelected);
+        if (!selectedTree) return [];
+
+        return [Object.assign({}, selectedTree, server ? { server } : {})];
+      }
+
+      const children = await Promise.all(
+        (tree.children || []).map((child) =>
+          this.getSelectedRootTrees(child, nodeSelected, creationRoots, server)
+        )
+      );
+      return children.flat();
+    },
+
+    addSelectionKeys(tree, inheritedGateway = "root", lineage = "0") {
+      if (!tree) return tree;
+
+      const server = tree.server;
+      const gateway = server
+        ? `${[server.address || server.ip || "", server.port || "", server.endpoint || ""].join(":")}|${lineage}`
+        : inheritedGateway;
+      const nodeIdentity = tree.path || this.serializeNodeId(tree.nodeId) || lineage;
+      const copy = Object.assign({}, tree, {
+        gatewayKey: gateway,
+        selectionKey: `${gateway}|${nodeIdentity}|${lineage}`
+      });
+
+      copy.children = (tree.children || []).map((child, index) =>
+        this.addSelectionKeys(child, gateway, `${lineage}.${index}`)
+      );
+
+      return copy;
+    },
+
+    serializeNodeId(nodeId) {
+      if (nodeId == null) return "";
+      if (typeof nodeId === "string" || typeof nodeId === "number") return String(nodeId);
+
+      try {
+        return JSON.stringify(nodeId);
+      } catch (error) {
+        return String(nodeId);
+      }
+    },
+
+    removeSelectionKeys(tree) {
+      if (!tree) return tree;
+
+      const copy = Object.assign({}, tree);
+      delete copy.selectionKey;
+      delete copy.gatewayKey;
+      copy.children = (tree.children || []).map((child) => this.removeSelectionKeys(child));
+      return copy;
     },
 
     // creation end

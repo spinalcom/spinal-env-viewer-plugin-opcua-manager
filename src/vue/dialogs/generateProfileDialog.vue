@@ -67,6 +67,11 @@ export default {
     async generateProfile() {
        try {
           this.state = this.STATES.loading;
+          await this.$nextTick();
+          await new Promise(resolve => {
+            if (typeof requestAnimationFrame === "function") requestAnimationFrame(resolve);
+            else setTimeout(resolve, 0);
+          });
           await opcuaProfileService.generateProfile(this.selectedNode, this.context, this.profileName);
           this.state = this.STATES.generated;
         } catch (error) {

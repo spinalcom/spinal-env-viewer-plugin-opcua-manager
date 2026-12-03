@@ -59,6 +59,9 @@
                         </div>
 
                         <div class="ips_cols">
+                        </div>
+
+                        <div class="ips_cols">
                             <md-checkbox class="discovery-mode" v-model="item.useLastResult">
                                 Use Last Result (if Exists)
                             </md-checkbox>

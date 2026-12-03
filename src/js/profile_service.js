@@ -29,6 +29,8 @@ class OPCUAProfileService {
 
     constructor() {
         this.context = null;
+        this.itemListNodes = new WeakMap();
+        this.supervisionNodes = new WeakMap();
     }
 
     async init() {
@@ -79,13 +81,14 @@ class OPCUAProfileService {
 
     async createProfile(profileName, items = []) {
         const {profile, itemList} = await this._GenProfileNode(profileName);
-        const itemsNodes = this._createItemsNode(items);
+        const itemsNodes = await this._createItemsNode(items);
 
-        const promises = itemsNodes.map(el => itemList.addChildInContext(el, ITEM_LIST_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE, this.context));
+        await this._runInBatches(
+            itemsNodes,
+            node => itemList.addChildInContext(node, ITEM_LIST_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE, this.context)
+        );
 
-        return Promise.all(promises).then((result) => {
-            return this.context.addChildInContext(profile, CONTEXT_TO_PROFILE_RELATION, SPINAL_RELATION_PTR_LST_TYPE, this.context);
-        });
+        return this.context.addChildInContext(profile, CONTEXT_TO_PROFILE_RELATION, SPINAL_RELATION_PTR_LST_TYPE, this.context);
     }
 
     async generateProfile(deviceNode, context, name) {
@@ -115,34 +118,43 @@ class OPCUAProfileService {
 
     async removeItemsFromList(profile, itemsToRemove) {
         if (!this.context) await this.init();
+        if (!itemsToRemove || itemsToRemove.length === 0) return [];
 
         const itemListNode = await this.getItemListNode(profile);
         if (itemListNode) {
-            const promises = itemsToRemove.map(node => itemListNode.removeChild(node, ITEM_LIST_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE));
-            return Promise.all(promises).then((result) => {
-                profile.info.indirectModificationDate.set(Date.now());
-                return result;
-            })
+            const result = await this._runInBatches(
+                itemsToRemove,
+                node => itemListNode.removeChild(node, ITEM_LIST_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE)
+            );
+            profile.info.indirectModificationDate.set(Date.now());
+            return result;
         }
     }
 
     async addItemToList(profileNode, itemsNodes) {
         if (!this.context) await this.init();
+        if (!itemsNodes || itemsNodes.length === 0) return [];
 
         const itemListNode = await this.getItemListNode(profileNode);
         if (itemListNode) {
-            const promises = itemsNodes.map(node => itemListNode.addChildInContext(node, ITEM_LIST_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE, this.context));
-            return Promise.all(promises).then((result) => {
-                profileNode.info.indirectModificationDate.set(Date.now());
-                return result;
-            })
+            const result = await this._runInBatches(
+                itemsNodes,
+                node => itemListNode.addChildInContext(node, ITEM_LIST_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE, this.context)
+            );
+            profileNode.info.indirectModificationDate.set(Date.now());
+            return result;
         }
     }
 
     async getItemListNode(profile) {
         if (!this.context) await this.init();
+        const cached = this.itemListNodes.get(profile);
+        if (cached) return cached;
+
         const children = await profile.getChildrenInContext(this.context);
-        return children.find(el => el.getName().get() === ITEMS_GROUP_NAME);
+        const itemList = children.find(el => el.getName().get() === ITEMS_GROUP_NAME);
+        if (itemList) this.itemListNodes.set(profile, itemList);
+        return itemList;
     }
 
     // end Items
@@ -184,19 +196,25 @@ class OPCUAProfileService {
     async addItemsToInterval(intervalNode, itemsNodes) {
         if (!this.context) await this.init();
         if (!Array.isArray(itemsNodes)) itemsNodes = [itemsNodes];
+        itemsNodes = itemsNodes.filter(Boolean);
+        if (itemsNodes.length === 0) return [];
 
-        const promises = itemsNodes.map(node => intervalNode.addChildInContext(node, INTERVAL_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE, this.context));
-
-        return Promise.all(promises);
+        return this._runInBatches(
+            itemsNodes,
+            node => intervalNode.addChildInContext(node, INTERVAL_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE, this.context)
+        );
     }
 
     async removeItemsFromInterval(intervalNode, itemsNodes) {
         if (!this.context) await this.init();
         if (!Array.isArray(itemsNodes)) itemsNodes = [itemsNodes];
+        itemsNodes = itemsNodes.filter(Boolean);
+        if (itemsNodes.length === 0) return [];
 
-        const promises = itemsNodes.map(node => intervalNode.removeChild(node, INTERVAL_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE));
-
-        return Promise.all(promises);
+        return this._runInBatches(
+            itemsNodes,
+            node => intervalNode.removeChild(node, INTERVAL_TO_ITEM, SPINAL_RELATION_PTR_LST_TYPE)
+        );
     }
 
     async removeIntervalFromProfile(profile, intervalNode) {
@@ -211,8 +229,13 @@ class OPCUAProfileService {
 
     async getSupervisionNode(profile) {
         if (!this.context) await this.init();
+        const cached = this.supervisionNodes.get(profile);
+        if (cached) return cached;
+
         const children = await profile.getChildrenInContext(this.context);
-        return children.find(el => el.getName().get() === SUPERVISION_NAME);
+        const supervision = children.find(el => el.getName().get() === SUPERVISION_NAME);
+        if (supervision) this.supervisionNodes.set(profile, supervision);
+        return supervision;
     }
     // end intervals
 
@@ -232,21 +255,46 @@ class OPCUAProfileService {
             profile.addChildInContext(itemList, PROFILE_TO_ITEMS_GROUP, SPINAL_RELATION_PTR_LST_TYPE, this.context),
             profile.addChildInContext(supervision, PROFILE_TO_SUPERVISION, SPINAL_RELATION_PTR_LST_TYPE, this.context)
         ]).then(() => {
+            this.itemListNodes.set(profile, itemList);
+            this.supervisionNodes.set(profile, supervision);
             return {profile, supervision, itemList};  
         })
     }
 
-    _createItemsNode(items) {
+    async _createItemsNode(items) {
         if (!Array.isArray(items)) items = [items];
 
-        return items.map(item => {
+        const nodes = [];
+        for (let index = 0; index < items.length; index++) {
+            const item = items[index];
             const node = new SpinalNode(item.name, ITEM_TYPE)
             node.info.add_attr({ 
                 idNetwork : item.idNetwork, 
                 path: item.path || ""
             });
-            return node;
-        })
+            nodes.push(node);
+
+            if ((index + 1) % 100 === 0) await this._yieldToUI();
+        }
+
+        return nodes;
+    }
+
+    async _runInBatches(items, operation, batchSize = 50) {
+        const results = [];
+        for (let index = 0; index < items.length; index += batchSize) {
+            const batch = items.slice(index, index + batchSize);
+            results.push(...await Promise.all(batch.map(operation)));
+            if (index + batchSize < items.length) await this._yieldToUI();
+        }
+        return results;
+    }
+
+    _yieldToUI() {
+        return new Promise(resolve => {
+            if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+            else setTimeout(resolve, 0);
+        });
     }
 
     async _removeOldProfile(device) {

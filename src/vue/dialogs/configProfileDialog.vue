@@ -30,15 +30,19 @@
             </div>
           </div>
 
-          <md-list class="md-double-line item_list" v-if="endpointsFiltered.length > 0">
+          <md-list class="md-double-line item_list" v-if="endpointsFiltered.length > 0"
+            @scroll.native="onEndpointScroll">
             <!-- <md-subheader>Endpoints list</md-subheader> -->
-            <md-list-item v-for="e in endpointsFiltered" :key="e.id" @click.stop="() => selectEndpoint(e)"
+            <md-list-item v-for="e in visibleEndpoints" :key="e.id" @click.stop="() => selectEndpoint(e)"
               class="listItem" :class="{ selected: isSelected(e) }" draggable="true" @dragstart="() => dragItems(e.id)">
               <div class="md-list-item-text">
                 <span>{{ e.name }}</span>
                 <span class="pathDiv">{{ e.path || "" }}</span>
               </div>
             </md-list-item>
+            <div v-if="hiddenEndpointCount > 0" class="list_hint">
+              {{ hiddenEndpointCount }} more endpoint(s) — scroll to load
+            </div>
           </md-list>
 
           <div v-else class="loading">
@@ -121,6 +125,8 @@ const defaultIntervals = [
   { name: "5min", value: 300000, items: [] },
 ]
 
+const createDefaultIntervals = () => defaultIntervals.map(interval => ({ ...interval, items: [] }));
+
 export default {
   name: CONFIG_MONITORING_PROFILE_DIALOG,
   props: ["onFinised"],
@@ -139,7 +145,9 @@ export default {
 
     this.old_endpoints = {};
     this.old_intervals = {};
-    this.filterBounced = lodash.debounce(this.filterEndpoint.bind(this), 200);
+    this.endpointSelectedIds = new Set();
+    this.endpointSearchIndex = new Map();
+    this.filterBounced = lodash.debounce(this.filterEndpoint.bind(this), 80);
 
     return {
       showDialog: true,
@@ -151,9 +159,10 @@ export default {
       endpoints: [],
       endpointSelectedList: [],
       endpointsFiltered: [],
+      endpointDisplayLimit: 200,
 
 
-      intervalsList: defaultIntervals,
+      intervalsList: createDefaultIntervals(),
       intervalSelected: null,
 
       showIntervalDialog: false,
@@ -168,12 +177,20 @@ export default {
     async opened({ graph, context, selectedNode, organ }) {
       this.context = context;
       this.selectedNode = selectedNode;
+      this.spinalNodesObjects = {};
+      this.old_endpoints = {};
+      this.old_intervals = {};
+      this.endpointSelectedIds = new Set();
+      this.endpointSearchIndex = new Map();
+      this.endpointSelectedList = [];
+      this.endpointDisplayLimit = 200;
       // this.organ = organ;
       this.state = this.STATES.loading;
       const [endpoints, intervals] = await this.initializate(selectedNode);
 
       this.endpoints = endpoints;
       this.intervalsList = intervals;
+      this.filterEndpoint();
 
       this.state = this.STATES.loaded;
     },
@@ -202,13 +219,14 @@ export default {
         this.spinalNodesObjects[n.getId().get()] = n;
         const info = n.info.get();
         this.old_endpoints[info.id] = n;
+        this.endpointSearchIndex.set(info.id, `${info.name || ""} ${info.path || ""}`.toLowerCase());
         return info;
       })
     },
 
     async getIntervals(selectedNode) {
       const intervals = await opcuaProfileService.getIntervals(selectedNode);
-      if (intervals.length === 0) return defaultIntervals;
+      if (intervals.length === 0) return createDefaultIntervals();
 
       return intervals.reduce((list, interval) => {
         const node = interval.node;
@@ -233,15 +251,18 @@ export default {
 
     selectEndpoint(endpoint) {
       const id = endpoint.id;
-      if (this.isSelected(endpoint)) {
-        this.endpointSelectedList = this.endpointSelectedList.filter((el) => el !== id);
-      } else {
-        this.endpointSelectedList = [...this.endpointSelectedList, id];
-      }
+      const selected = new Set(this.endpointSelectedIds);
+      if (selected.has(id)) selected.delete(id);
+      else selected.add(id);
+
+      this.endpointSelectedIds = selected;
+      this.endpointSelectedList = Array.from(selected);
     },
 
     isSelected(e) {
-      return this.endpointSelectedList.includes(e.id);
+      // Subscribe the render to the reactive array while keeping O(1) Set lookups.
+      this.endpointSelectedList.length;
+      return this.endpointSelectedIds.has(e.id);
     },
 
     addInterval(data) {
@@ -265,13 +286,11 @@ export default {
     addToInterList(intervalSelected) {
       if (!intervalSelected) intervalSelected = this.intervalSelected;
 
-      const endpoints = JSON.parse(JSON.stringify(this.endpoints));
-      const selectedIds = JSON.parse(JSON.stringify(this.endpointSelectedList));
-
-      const { list, selected } = this._extractSelectedItem(endpoints, selectedIds);
+      const { list, selected } = this._extractSelectedItem(this.endpoints, this.endpointSelectedIds);
 
       this.endpoints = list;
       this.endpointSelectedList = [];
+      this.endpointSelectedIds = new Set();
 
       intervalSelected.items = [...intervalSelected.items, ...selected];
 
@@ -293,10 +312,8 @@ export default {
     _extractSelectedItem(endpoints, selectedIds) {
       return endpoints.reduce(
         (obj, item) => {
-          const index = selectedIds.indexOf(item.id);
-          if (index !== -1) {
+          if (selectedIds.has(item.id)) {
             obj.selected.push(item);
-            selectedIds.splice(index, 1);
           } else {
             obj.list.push(item);
           }
@@ -308,8 +325,9 @@ export default {
     },
 
     dragItems(id) {
-      if (!this.endpointSelectedList.includes(id)) {
-        this.endpointSelectedList = [...this.endpointSelectedList, id];
+      if (!this.endpointSelectedIds.has(id)) {
+        this.endpointSelectedIds = new Set(this.endpointSelectedIds).add(id);
+        this.endpointSelectedList = Array.from(this.endpointSelectedIds);
       }
     },
 
@@ -317,8 +335,13 @@ export default {
       this.addToInterList(interval);
     },
 
-    Save() {
+    async Save() {
       this.state = this.STATES.loading;
+      await this.$nextTick();
+      await new Promise(resolve => {
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(resolve);
+        else setTimeout(resolve, 0);
+      });
 
       const { toAdd, toRemove } = this.getEndpointsModifications();
       const intervalsModifications = this.getIntervalModifications();
@@ -421,21 +444,47 @@ export default {
     },
 
     filterEndpoint() {
-      if (this.searchText.trim().length > 0)
-        this.endpointsFiltered = this.endpoints.filter(el => el.name.toLowerCase().includes(this.searchText.trim().toLowerCase()));
-      else
-        this.endpointsFiltered = Object.assign([], this.endpoints);
+      const search = this.searchText.trim().toLowerCase();
+      this.endpointDisplayLimit = 200;
+      this.endpointsFiltered = search.length > 0
+        ? this.endpoints.filter(el => (this.endpointSearchIndex.get(el.id) || "").includes(search))
+        : this.endpoints.slice();
+    },
+
+    onEndpointScroll(event) {
+      const target = event.target;
+      if (target.scrollTop + target.clientHeight >= target.scrollHeight - 100) {
+        this.endpointDisplayLimit = Math.min(this.endpointDisplayLimit + 200, this.endpointsFiltered.length);
+      }
     },
 
     selectAll() {
-      const ids = this.endpointsFiltered.map(el => el.id);
-      this.endpointSelectedList = [...this.endpointSelectedList, ...ids];
+      this.endpointSelectedIds = new Set([
+        ...this.endpointSelectedIds,
+        ...this.endpointsFiltered.map(el => el.id)
+      ]);
+      this.endpointSelectedList = Array.from(this.endpointSelectedIds);
     },
 
     deselectAll() {
       this.endpointSelectedList = [];
+      this.endpointSelectedIds = new Set();
     }
 
+  },
+
+  computed: {
+    visibleEndpoints() {
+      return this.endpointsFiltered.slice(0, this.endpointDisplayLimit);
+    },
+
+    hiddenEndpointCount() {
+      return Math.max(0, this.endpointsFiltered.length - this.endpointDisplayLimit);
+    }
+  },
+
+  beforeDestroy() {
+    this.filterBounced.cancel();
   },
 
   watch: {
@@ -503,6 +552,12 @@ $maxWith : 950px;
       .item_list {
         height: calc(100% - 50px);
         overflow: auto;
+      }
+
+      .list_hint {
+        padding: 12px;
+        text-align: center;
+        color: rgba(255, 255, 255, 0.7);
       }
 
 
