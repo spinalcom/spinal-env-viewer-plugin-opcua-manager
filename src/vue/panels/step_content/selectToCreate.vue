@@ -16,6 +16,12 @@
                 <v-treeview dark selectable open-on-click hoverable transition
                     item-text="displayName" item-key="selectionKey" selected-color="primary"
                     v-model="checkedNodes" :items="treeFields">
+                    <template v-slot:label="{ item }">
+                        <span>{{ item.displayName }}</span>
+                        <span class="gateway_label" v-if="item.server">
+                            {{ item.server.address || item.server.ip }}:{{ item.server.port }}
+                        </span>
+                    </template>
                     <template v-slot:append="{ item }">
                         <md-button v-if="item.gatewayKey !== 'root'" class="md-icon-button md-dense root_button"
                             :class="{ 'md-primary': isCreationRoot(item) }" @click.stop="setCreationRoot(item)"
@@ -28,7 +34,7 @@
 
             <div>
                 <md-button class="md-raised md-primary" @click="nextStep"
-                    :disabled="checkedNodes.length === 0">Next</md-button>
+                    :disabled="checkedNodes.length === 0 && creationRootCount === 0">Next</md-button>
                 <md-button class="md-raised md-accent" @click="goBack"> Cancel and Back</md-button>
             </div>
         </div>
@@ -85,28 +91,12 @@ export default {
             this.creationRoots = {};
         },
 
-        findNodeBySelectionKey(nodes, selectionKey) {
-            for (const node of nodes || []) {
-                if (node.selectionKey === selectionKey) return node;
-                const child = this.findNodeBySelectionKey(node.children, selectionKey);
-                if (child) return child;
-            }
-
-            return null;
-        },
-
         isCreationRoot(item) {
             return this.creationRoots[item.gatewayKey] === item.selectionKey;
         },
 
         setCreationRoot(item) {
-            const selectionsFromOtherGateways = this.checkedNodes.filter((key) => {
-                const selectedNode = this.findNodeBySelectionKey(this.treeFields, key);
-                return selectedNode && selectedNode.gatewayKey !== item.gatewayKey && selectedNode.gatewayKey !== "root";
-            });
-
             this.$set(this.creationRoots, item.gatewayKey, item.selectionKey);
-            this.checkedNodes = [...selectionsFromOtherGateways, item.selectionKey];
         },
 
         goToDiscovering() {
@@ -114,9 +104,14 @@ export default {
         },
 
         nextStep() {
+            const checkedNodes = Array.from(new Set([
+                ...this.checkedNodes,
+                ...Object.values(this.creationRoots)
+            ]));
+
             this.$emit("nextStep", {
                 stepName: this.stepName,
-                checkedNodes: this.checkedNodes,
+                checkedNodes,
                 creationRootKeys: Object.values(this.creationRoots)
             });
         },
@@ -179,5 +174,11 @@ export default {
 
 .root_button {
     margin: 0 2px;
+}
+
+.gateway_label {
+    margin-left: 8px;
+    color: #9e9e9e;
+    font-size: 11px;
 }
 </style>

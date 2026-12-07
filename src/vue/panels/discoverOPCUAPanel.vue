@@ -237,10 +237,10 @@ export default {
       const dataJson = await spinalExcelManager.convertExcelToJson(file);
       const ips = [];
       const fieldAliases = {
-        address: ["address", "ip", "ip address", "host", "hostname", "server ip", "server address"],
+        address: ["address", "ip", "ip address", "host", "hostname", "server", "serveur", "server ip", "server address"],
         port: ["port", "server port"],
-        endpoint: ["endpoint", "endpoint url", "opcua endpoint", "opc ua endpoint", "url"],
-        entryPoint: ["entry point", "entry point path", "entryPointPath", "entryPoint", "entryPath", "entry path"],
+        endpoint: ["endpoint", "endpoint path", "endpoint url", "opcua endpoint", "opc ua endpoint", "url"],
+        entryPoint: ["entry point", "entry point path", "entryPointPath", "entryPoint", "entryPath", "entry path", "path", "node path", "opcua path", "opc ua path", "chemin", "chemin opcua"],
         useLastResult: ["use last result", "use last result if exists", "last result", "reuse last result"]
       };
 
@@ -318,7 +318,9 @@ export default {
       const tree = await this.spinalDiscover.getTreeDiscovered();
       this.checkedNodes = [];
       this.creationRootKeys = [];
-      this.treeFields = [this.addSelectionKeys(tree)];
+      this.treeFields = (tree.children || []).map((gatewayTree, index) =>
+        this.addSelectionKeys(gatewayTree, "root", String(index))
+      );
       this.state = OPCUA_ORGAN_STATES.discovered;
     },
 
@@ -408,30 +410,29 @@ export default {
     },
 
     async getTreeSelected() {
-      const treeCopy = JSON.parse(JSON.stringify(this.treeFields[0]));
+      const gatewayTrees = JSON.parse(JSON.stringify(this.treeFields));
       const obj = this.convertTreeSelectedToObj();
-      let filteredTree;
+      let children;
 
       if (this.creationRootKeys.length > 0) {
-        const children = await this.getSelectedRootTrees(
-          treeCopy,
-          obj,
-          new Set(this.creationRootKeys)
+        const creationRoots = new Set(this.creationRootKeys);
+        const rootsByGateway = await Promise.all(
+          gatewayTrees.map((gatewayTree) =>
+            this.getSelectedRootTrees(gatewayTree, obj, creationRoots)
+          )
         );
-        filteredTree = Object.assign({}, treeCopy, { children });
+        children = rootsByGateway.flat();
       } else {
-        filteredTree = await this.filterTree(treeCopy, obj);
+        children = (await Promise.all(
+          gatewayTrees.map((gatewayTree) => this.filterTree(gatewayTree, obj))
+        )).filter(Boolean);
       }
 
-      return this.removeSelectionKeys(filteredTree);
-
-
-      // const promises = treeCopy.children.map(el => this.filterTree(el, obj));
-      // return Promise.all(promises).then((result) => {
-      //   const children = result.filter(Boolean);
-      //   treeCopy.children = children;
-      //   return treeCopy;
-      // })
+      return this.removeSelectionKeys({
+        nodeId: "root",
+        displayName: "Root",
+        children
+      });
     },
 
     convertTreeSelectedToObj() {
