@@ -7,14 +7,23 @@
 		"test": "echo \"Error: no test specified\" && exit 1"
 	},
 	"dependencies": {
-		"@syncfusion/ej2-vue-grids": "^24.2.3",
-		"@syncfusion/ej2-vue-navigations": "^24.2.4",
-		"lodash": "^4.17.20",
-		"spinal-connector-service": "git+https://github.com/spinalcom/spinal-connector-service.git",
+		"@syncfusion/ej2-vue-navigations": "^24.2.8",
+		"lodash": "^4.18.1",
+		"spinal-core-connectorjs_type": "git+https://github.com/spinalcom/spinal-core-connectorjs_type.git",
 		"spinal-env-viewer-context-menu-service": "git+https://github.com/spinalcom/spinal-env-viewer-context-menu-service.git",
 		"spinal-env-viewer-graph-service": "git+https://github.com/spinalcom/Spinal-Graph-Service.git",
+		"spinal-env-viewer-panel-manager-service": "git+https://github.com/spinalcom/spinal-env-viewer-panel-manager-service.git",
+		"spinal-env-viewer-panel-manager-service_spinalforgeextention": "git+https://github.com/spinalcom/spinal-env-viewer-panel-manager-service_spinalforgeextention.git",
+		"spinal-env-viewer-plugin-excel-manager-service": "git+https://github.com/spinalcom/spinal-env-viewer-plugin-excel-manager-service.git",
 		"spinal-model-bmsnetwork": "git+https://github.com/spinalcom/spinal-model-bmsnetwork.git",
+		"spinal-model-graph": "git+https://github.com/spinalcom/spinal-model-graph.git",
 		"spinal-model-opcua": "git+https://github.com/spinalcom/spinal-model-opcua.git"
+	},
+	"peerDependencies": {
+		"vue": "^2.7.16"
+	},
+	"engines": {
+		"node": ">=24"
 	},
 	"keywords": [],
 	"author": "",
